@@ -420,3 +420,60 @@ printf 'https://api.pius.co.kr/api/v1' | vercel env add NEXT_PUBLIC_API_BASE_URL
 | **시크릿 관리** | 지금은 평문 환경변수라 GCP 콘솔·리비전 이력에 남는다. Viewer 권한만 있으면 읽히므로 프로젝트 IAM 을 좁게 유지한다. Secret Manager 로 옮기는 건 환경변수 참조만 바꾸면 되고 코드 변경은 없다. **`RRN_ENCRYPTION_KEY` 는 절대 바꾸지 않는다** — 바꾸는 순간 기존 암호문을 못 읽는다 |
 | **콜드 스타트** | 유휴 후 첫 요청 15~25초. 실사용에선 `min-instances=1`(무료 티어 초과) 또는 CRaC/AppCDS 검토 |
 | **호스트명** | 리뷰 환경이 `api` · `admin` 을 이미 쓰고 있다. 실사용 환경을 따로 띄운다면 이 환경을 승격시킬지 리뷰용을 옮길지 그때 정한다 |
+
+---
+
+## 7. 중지와 재가동
+
+2026-12-04 에 비용을 멈추려고 꺼두었다. **데이터는 전부 그대로다** —
+Supabase DB · R2 첨부파일 · Artifact Registry 이미지 모두 보존돼 있다.
+
+### 무엇을 껐나
+
+| | |
+| --- | --- |
+| Cloud Run ingress | `all` → **`internal`** (공개 인터넷에서 닿지 않는다) |
+| Cloud Run IAM | `allUsers` 의 `run.invoker` 제거 |
+| GitHub Actions `deploy` | **비활성화** — `dev` 에 merge 해도 빌드·배포가 돌지 않는다 |
+
+서비스 자체와 **도메인 매핑 · TLS 인증서는 남겨 두었다.** 지우면 재가동할 때
+인증서 발급을 다시 15분 기다려야 한다.
+
+### 왜 이 방식인가
+
+Cloud Run 은 `min-instances=0` 이라 유휴 시 인스턴스가 없어 과금되지 않는다.
+비용이 생기는 지점은 **요청이 들어올 때의 CPU·메모리와 egress** 뿐이고,
+도쿄 리전에는 무료 egress 구간이 없다. 그래서 "요청이 못 들어오게 막는 것" 이
+곧 "비용을 0으로 만드는 것" 이다. 서비스를 지울 필요가 없다.
+
+> 참고 — §5 에 적어둔 "도쿄 리전에 무료 티어가 실제로 적용되는지" 는 첫 청구서로
+> 확인됐다. 3개월 남짓 쓰고 **₩1,137** 이 청구됐다. Artifact Registry(341MB) ·
+> GCS(0.37MB) · Cloud Build(1건) 는 모두 무료 한도 안이었으므로, 남는 항목은
+> Cloud Run 의 컴퓨팅과 egress 다. 기대만큼 무료 티어가 먹지 않았다고 보는 편이 맞다.
+
+### 다시 켜기
+
+```bash
+# 1. 공개 접속 복구
+gcloud run services update pius-be-dev --region asia-northeast1 --project pius-org --ingress all
+gcloud run services add-iam-policy-binding pius-be-dev --region asia-northeast1 --project pius-org \
+  --member=allUsers --role=roles/run.invoker
+
+# 2. 자동 배포 복구
+gh workflow enable deploy.yml --repo PIUS-org/pius-be
+
+# 3. 확인 — Supabase 가 7일 유휴로 정지돼 있으면 대시보드에서 먼저 재개한다
+curl -s https://api.pius.co.kr/actuator/health      # UP
+```
+
+첫 요청은 콜드 스타트로 **15~25초** 걸린다 (§3-1).
+
+환경변수 13개는 서비스에 그대로 남아 있어 다시 넣을 필요가 없다.
+값 자체는 `~/pius-deploy.env` 에도 보관돼 있다 — `RRN_ENCRYPTION_KEY` 는
+**절대 새로 만들면 안 된다.** 바꾸는 순간 기존 주민등록번호 암호문을 못 읽는다.
+
+### 프론트는 그대로 두었다
+
+Vercel Hobby 는 무료라 끌 이유가 없다. 다만 백엔드가 막혀 있어 로그인부터 실패한다.
+`admin.pius.co.kr` 은 열리지만 쓸 수는 없는 상태다.
+
